@@ -6,11 +6,15 @@ double yl;
 #define MAX 10000000000000000
 #define MIN -10000000000000000
 
+// Compile-time flag to enable debug logging
+// Uncomment or define during compilation to enable debugging:
+// g++ -DVORONOI_DEBUG_LOG -std=c++11 -O2 -o voronoi voronoi.cpp
+
 //dummy function to truncate points in the initial phase of testing
 double trunc(double a){
 	//return double(int(a*100000.0)/double(100000.0));
 	return a;
-} 
+}
 // given a1x + b1y = c1 and a2x + b2y = c2, this function returns the value of x and y
 void linear_solver(double a1,double b1,double c1,double a2, double b2, double c2, double &x, double &y, bool &valid){
 	if(b2*a1!=b1*a2){
@@ -43,7 +47,7 @@ void handle(double a[],int n){
         a[i] = distribution(gen);
     }
 }
-	
+
 // class point represents a point in the plane
 class point{
 	public:
@@ -78,7 +82,7 @@ void pp(const point p){
 	cout<<"("<<p.x<<","<<p.y<<") ";
 }
 // class breakpoint represents a breakpoint in the beachline
-// f1,f2 are the focus of the two parabola that meet at the breakpoint 
+// f1,f2 are the focus of the two parabola that meet at the breakpoint
 // and plus is the sign in the quadratic solver required to obtain the intersection
 class breakpoint{
 	public:
@@ -95,7 +99,7 @@ class breakpoint{
 			point f2(0,0);
 			plus  = false;
 		}
-		//== comparator for the breakpoint 
+		//== comparator for the breakpoint
 		bool operator == (const breakpoint a){
 			return ((f1 == a.f1) && (f2 == a.f2) && (plus == a.plus));
 		}
@@ -147,8 +151,8 @@ void printbp(breakpoint a){
 
 class Tcompare {
 	public:
-	typedef breakpoint value_type;
-    bool operator()(breakpoint p1,breakpoint p2)const {	
+		typedef breakpoint value_type;
+    bool operator()(breakpoint p1,breakpoint p2)const {
     	double x1,x2;
 		if(p1.f1 == p1.f2){
 			x1 = p1.f1.x;
@@ -162,28 +166,67 @@ class Tcompare {
 		else{
 			x2 = parabola_solver({{p2.f1,p2.f2},p2.plus});
 		}
+		// Fixed: Use a stable secondary key without mutating yl
+		// This ensures strict weak ordering without changing global state
 		if(fabs(x1-x2)<1e-5){
-			yl-=1;
-			x1 = parabola_solver({{p1.f1,p1.f2},p1.plus});
-			x2 = parabola_solver({{p2.f1,p2.f2},p2.plus});
-			yl+=1;
+			// Compare by breakpoint components for deterministic tie-breaking
+			if(!(p1.f1 == p2.f1)) return p1.f1 < p2.f1;
+			if(!(p1.f2 == p2.f2)) return p1.f2 < p2.f2;
+			return p1.plus < p2.plus;
 		}
 		return x1 < x2;
     }
 };
-// class EQcompare is a comparator for the set EQ
-// it compares the points based on the y coordinate
+
+// Event structure for the priority queue (provides strict weak ordering)
+struct Event {
+	point p;
+	bool is_site;
+	uint64_t id; // Monotonically increasing ID to ensure total order for ties
+	
+	Event(point pt, bool site, uint64_t i) : p(pt), is_site(site), id(i) {}
+	
+	// Greater comparator for min-heap (smaller priority = higher priority)
+	bool operator>(const Event& other) const {
+		// Primary: sort by y (descending in min-heap = actual ascending)
+		if (p.y != other.p.y) return p.y < other.p.y;
+		// Secondary: sort by x 
+		if (p.x != other.p.x) return p.x < other.p.x;
+		// Tertiary: site events before circle events (site = true, circle = false)
+		if (is_site != other.is_site) return !is_site;
+		// Final: use ID for guaranteed strict weak ordering
+		return id > other.id;
+	}
+};
+
+// class EQcompare is a comparator for the event queue
 class EQcompare {
 	public:
-	typedef std::pair<point, bool> value_type;
+		typedef std::pair<point, bool> value_type;
     bool operator()(pair<point,bool> p1, pair<point,bool> p2) const
     {
-        if (p1.first.y >= p2.first.y) {
+    	// Fixed: proper strict weak ordering - use > instead of >=
+        if (p1.first.y > p2.first.y) {
+            return true;
+        }
+        if (p1.first.y < p2.first.y) {
+            return false;
+        }
+        // y coordinates are equal, compare by x
+        if (p1.first.x > p2.first.x) {
+            return true;
+        }
+        if (p1.first.x < p2.first.x) {
+            return false;
+        }
+        // x and y are equal, site events before circle events
+        if (p1.second && !p2.second) {
             return true;
         }
         return false;
     }
 };
+
 // class arc represents an arc in the beachline(not used much finally)
 class arc{
 	public:
@@ -210,7 +253,7 @@ class edge{
 			isend = false;
 			point start(MAX,MAX);//dummy...all the edges are handled in the code finally
 			point end(MAX,MAX); //'''
-		} 
+		}
 };
 multiset<breakpoint,Tcompare> T;//beachline...stored as a sorted list of breakpoints
 set<pair<point,bool>,EQcompare> EQ;//event queue stored as a sorted list of points with a bool representing the type of event
@@ -218,6 +261,7 @@ map<breakpoint, edge> vd;//voronoi diagram stored as a map of breakpoints to edg
 map<point,arc> m;//circle event(not used much finally)
 // prints the beachline < focus 1, focus 2, x coordinate of the breakpoint>
 void printtree(){
+#ifdef VORONOI_DEBUG_LOG
 	cout<<endl;
 	cout<<"The Elements of Tree are\n";
 	for(auto i  =T.begin();i!=T.end();i++){
@@ -225,14 +269,17 @@ void printtree(){
 		pp((*i).f2);
 		cout<<parabola_solver({{(*i).f1,(*i).f2},(*i).plus})<<endl;
 	}
+#endif
 }
 // prints the event queue
 void printEQ(){
+#ifdef VORONOI_DEBUG_LOG
 	cout<<endl;
 	cout<<"The Elements of EQ are\n";
 	for(auto i = EQ.begin();i!=EQ.end();i++){
 		pp((*i).first);
 	}
+#endif
 }
 // given the focus of the three parabolas, this function adds the circle event to the event queue
 void add_circle_event(point p1,point p2,point p3,breakpoint a, bool next){
@@ -261,12 +308,14 @@ void add_edge(breakpoint a){
 	if(vd.find(a) == vd.end()){
 		edge e;
 		e.isstart = true;
-		e.start = point(breakpoint_solver(a),parabola_y(a.f1,breakpoint_solver(a)));
+		double bx = breakpoint_solver(a); // Cache breakpoint calculation
+		e.start = point(bx,parabola_y(a.f1,bx));
 		vd[a] = e;
 	}
 	else{
 		vd[a].isend = true;
-		vd[a].end = point(breakpoint_solver(a),parabola_y(a.f1,breakpoint_solver(a)));
+		double bx = breakpoint_solver(a); // Cache breakpoint calculation
+		vd[a].end = point(bx,parabola_y(a.f1,bx));
 	}
 }
 //One of the main functions....handles the site event
@@ -350,7 +399,7 @@ void handle_site_event(point p){
 		for(int i=1;i<4;i++){
 			if(parabola_y(o[i],p.x)<parabola_y(o[min],p.x)){
 				min = i;
-			}  
+			}
 		}
 		point d(p.x,parabola_y(o[min],p.x));
 		T.insert(breakpoint(p,o[min],true));
@@ -364,7 +413,7 @@ void handle_site_event(point p){
 	}
 	return;
 }
-// a good function which makes life easy, given two adjacent breakpoints, 
+// a good function which makes life easy, given two adjacent breakpoints,
 //it checks if the circle event is possible and adds it to the event queue
 void check_and_add(breakpoint a,breakpoint b){
 	vector<point> o(4);
@@ -545,6 +594,10 @@ void handle_circle_event(point p){
 }
 
 int main(){
+	// Enable fast I/O for large datasets
+	ios::sync_with_stdio(false);
+	cin.tie(nullptr);
+	
 	int n;
 	cin>>n;
 	double w[2*n];
@@ -567,7 +620,7 @@ int main(){
 	EQ.erase(EQ.begin());
 	point p2 = (*(EQ.begin())).first;
 	EQ.erase(EQ.begin());
-	
+
 	breakpoint b1(p1,p2,true);
 	breakpoint b2(p1,p2,false);
 	yl = p2.y;
@@ -583,7 +636,9 @@ int main(){
 	T.insert(b2);
 	vd[b1] = a;
 	vd[b2] = b;
-	//***UNCOMMENT/COMMENT THE FOLLOWING COUT AND PRINT LINES TO GENERATE/NOT-GENERATE THE LOG FILE 
+	
+#ifdef VORONOI_DEBUG_LOG
+	//***UNCOMMENT/COMMENT THE FOLLOWING COUT AND PRINT LINES TO GENERATE/NOT-GENERATE THE LOG FILE
 	//WHICH IS A NUMERICAL SIMULATION OF THE PROGRAM***//
 	//NOTE: THE LOG FILE IS GENERATED IN THE SAME DIRECTORY AS THE PROGRAM AND IS HEAVY, SO GENERATION TAKES TIME
 	//CODE COMPLEXITY WITHOUT LOG FILE GENERATION IN O(nlogn)
@@ -591,32 +646,45 @@ int main(){
 	cout<<"After Handling first two points:";
 	printEQ();
 	printtree();
+#endif
+	
 	while(!EQ.empty()){
 		point E;
 		E = (*(EQ.begin())).first;
 		yl = E.y;
+		
+#ifdef VORONOI_DEBUG_LOG
 		cout<<"-------"<<endl;
+#endif
+		
 		if((*(EQ.begin())).second){
+#ifdef VORONOI_DEBUG_LOG
 			cout<<"Handling Site Event: ";
 			E.print();
 			cout<<"\nBefore Handling:";
 			printEQ();
 			printtree();
+#endif
 			EQ.erase(EQ.begin());
 			handle_site_event(E);
 		}
 		else{
+#ifdef VORONOI_DEBUG_LOG
 			cout<<"Handling Circle Event: ";
 			E.print();
 			cout<<"\nBefore Handling:";
 			printEQ();
 			printtree();
+#endif
 			EQ.erase(EQ.begin());
 			handle_circle_event(E);
 		}
+		
+#ifdef VORONOI_DEBUG_LOG
 		cout<<"\nAfter Handling:";
 		printEQ();
 		printtree();
+#endif
 	}
 	vector<pair<point,point>> v2;
 	std::ofstream outputFile;
@@ -625,8 +693,9 @@ int main(){
 	//IMPORTANT, check what brteakpoints are left in  the tree...
 	// these are the ones that continue forever and correspond to infinite half edges
 	for(auto i = T.begin();i!=T.end();i++){
-		vd[*i].end.x = breakpoint_solver(*i);
-		vd[*i].end.y = parabola_y((*i).f1,breakpoint_solver(*i));
+		double bx = breakpoint_solver(*i); // Cache breakpoint calculation
+		vd[*i].end.x = bx;
+		vd[*i].end.y = parabola_y((*i).f1,bx);
 	}
 	if (!outputFile.is_open()) {
         std::cerr << "Error: Unable to open the file for writing!\n";
